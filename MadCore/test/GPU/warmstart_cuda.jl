@@ -1,0 +1,46 @@
+import SparseArrays
+
+# reset! with cuDSS, on the device. `CyclicQPGPU` (condensed_mul_cuda.jl) has bounds and inequality
+# rows, and its callbacks are broadcasts that run on the device.
+@testset "MadNLP -- reset!(::CUDSSState): full factorization, reanalyze" begin
+    # after the first factorization the next ones are refactorizations, which reuse its pivot sequence;
+    # after reset! the next one is a full factorization
+    CUDSSState = Base.get_extension(MadCore, :MadCoreCUDSSExt).CUDSSState
+    A = SparseArrays.SparseMatrixCSC{Float64, Cint}(SparseArrays.sparse([4.0 0.0 0.0; 1.0 3.0 0.0; 0.0 1.0 2.0]))
+    M = CUDSSState(CUDA.CUSPARSE.CuSparseMatrixCSC(A))
+    MadCore.factorize!(M)
+    @test !M.inner.fresh_factorization
+    @test MadCore.reset!(M) === M
+    @test M.inner.fresh_factorization
+    # with reanalyze, the next factorization also redoes the analysis
+    @test M.analyzed
+    @test MadCore.reset!(M; reanalyze = true) === M
+    @test !M.analyzed
+    MadCore.factorize!(M)
+    @test M.analyzed
+end
+
+@testset "MadNLP -- reset!(solver) with cuDSS: a reset solver repeats the solve" begin
+    # A reset solver repeats a new solver's solve bit for bit with the augmented system and cuDSS in its
+    # deterministic mode (`cudss_deterministic = true`). Otherwise, and with the condensed system, whose
+    # CSC products on the device (cuSPARSE, atomic accumulation) are not deterministic, the rounding
+    # can change the iterates and the iteration counts, so the solutions and multipliers agree to a
+    # relative tolerance of 1e-6 and the iteration counts within a few iterations (a second `solve!`
+    # without `reset!` would continue the count).
+    n = 40
+    for (kkt, det) in ((MadNLP.SparseKKTSystem, true), (MadNLP.SparseKKTSystem, false), (MadNLP.SparseCondensedKKTSystem, false))
+        opts = (
+            print_level = MadNLP.ERROR, tol = 1.0e-8, kkt_system = kkt, linear_solver = MadNLP.CUDSSSolver,
+            cudss_deterministic = det,
+        )
+        newsolver() = MadNLPSolver(CyclicQPGPU(CUDA.zeros(Float64, n)); opts...)
+        same(a, b) = det ? Array(a) == Array(b) : isapprox(Array(a), Array(b); rtol = 1.0e-6)
+        fresh = MadNLP.solve!(newsolver())
+        @test fresh.status == MadNLP.SOLVE_SUCCEEDED
+        solver = newsolver()
+        MadNLP.solve!(solver)
+        again = MadNLP.solve!(MadNLP.reset!(solver))
+        @test (det ? again.iter == fresh.iter : abs(again.iter - fresh.iter) <= max(2, fresh.iter ÷ 5))
+        @test same(again.solution, fresh.solution) && same(again.multipliers, fresh.multipliers)
+    end
+end
