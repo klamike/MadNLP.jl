@@ -142,15 +142,89 @@ function reinitialize!(solver::AbstractMadNLPSolver{T}) where T
     set_mu!(solver, get_opt(solver).barrier.mu_init)
     set_tau!(solver, max(get_opt(solver).tau_min,one(T)-get_opt(solver).barrier.mu_init))
     empty!(get_filter(solver))
-    if get_RR(solver) !== nothing
-        get_RR(solver).n_feasible_returns = 0
-        get_RR(solver).n_rescues = 0
-        get_RR(solver).infeasible_seen = false
-    end
+    get_RR(solver) === nothing || reset!(get_RR(solver))
     get_cnt(solver).tiny_step = false
     push!(get_filter(solver), (get_theta_max(solver),-T(Inf)))
 
     return REGULAR
+end
+
+"""
+    reset!(solver::MadNLPSolver; check_structure = true, check_pattern = true, reanalyze = false) -> solver
+
+Return `solver` to the state of a new solver for the same model, reusing its memory: the KKT
+system, the linear solvers with their symbolic analysis (unless `reanalyze = true`), and the
+buffers. The next [`solve!`](@ref) initializes from the model's current data and counts its
+iterations from zero; its wall-time limit counts from `reset!`.
+
+Change the model in place before calling `reset!`, which checks its structure and copies a wrapper
+model's data from its inner model. The model may change in its function values (e.g. parameters),
+its starting point and initial multipliers and its bound values, but not in its structure: its
+dimensions, the sparsity patterns of its Jacobian and Hessian, which variables are fixed, which
+constraints are equalities, which bounds are finite and which bounds are inconsistent (a lower bound
+above its upper bound, or NaN).
+
+Options keep their current values, including those passed to an earlier `solve!(solver; kwargs...)`,
+but those that select or configure the solver's components keep the effect they had at
+construction: `preset` and the options of its dense-row fallback (`dense_row_abs`, `dense_row_rel`,
+`dense_fill_rel`), `callback`, `kkt_system`, `linear_solver` and
+its options, `hessian_approximation` and `quasi_newton_options`, `fixed_variable_treatment`,
+`equality_treatment`, `kkt_options`, `kkt_scaler`, `primal_shift`, `dual_shift`, `kkt_ordering`,
+the `equality_shift` options other than `equality_shift_retry_on_refinement` and
+`equality_shift_retry_refinement`, `iterator` and the iterative-refinement options,
+`inertia_correction_method`, `intermediate_callback`, `blas_num_threads` and the print levels. The
+values computed from `tol` at construction are kept too: the barrier rule's `mu_min` when `barrier`
+is not given (its default or a preset's), and the iterative-refinement tolerances.
+
+As the constructor does, `reset!` opens `output_file` again, truncating it, and disables the garbage
+collector if `disable_garbage_collector` is set; each `solve!` that iterates closes the one and
+enables the other at its end. It also empties `get_output(solver)`.
+
+Keyword arguments:
+- `check_structure`: check that the structure is unchanged, and throw an `ArgumentError` if it
+  changed.
+- `check_pattern`: include the sparsity patterns in that check, querying them from the model again;
+  with `false`, a sparse callback compares only the numbers of nonzeros. Ignored if
+  `check_structure = false`.
+- `reanalyze`: make the next factorization redo the linear solvers' symbolic analysis; a linear
+  solver whose analysis reads only the sparsity pattern may ignore it (see `reset!(linear_solver)`).
+"""
+function reset!(
+        solver::MadNLPSolver{T}; check_structure::Bool = true, check_pattern::Bool = true, reanalyze::Bool = false,
+    ) where {T}
+    start_time = _now()
+    cb, opt, logger = get_cb(solver), get_opt(solver), get_logger(solver)
+    # the steps that can fail (the structure check, opening the log file) come first, so that a
+    # failure leaves the solver as it was
+    check_structure && _check_structure(cb; check_pattern)
+    file = opt.output_file == "" ? nothing : open(opt.output_file, "w+")
+    _copy_meta!(cb.nlp)
+    reset!(get_kkt(solver); reanalyze)
+    reset!(get_iterator(solver))
+    reset!(get_cnt(solver); start_time)
+    # the iteration's state, as in a new solver
+    for set! in (
+            set_obj_val!, set_obj_val_trial!, set_inf_pr!, set_inf_du!, set_inf_compl!, set_inf_compl_mu!,
+            set_theta_min!, set_theta_max!, set_mu!, set_tau!, set_alpha!, set_alpha_z!, set_del_w!,
+            set_del_w_last!, set_del_c!,
+        )
+        set!(solver, zero(T))
+    end
+    fill!(full(get_f(solver)), zero(T))
+    set_ftype!(solver, " ")
+    empty!(get_filter(solver))
+    empty!(get_output(solver))
+    reset!(get_inertia_corrector(solver))
+    get_RR(solver) === nothing || reset!(get_RR(solver))
+    (wd = watchdog_state(solver)) === nothing || reset!(wd)
+    set_status!(solver, INITIAL)
+    set_barrier_state!(solver, AdaptiveBarrierState())
+    # as the constructor does: the log file opened again, and the garbage collector disabled
+    finalize(logger)
+    logger.file = file
+    opt.disable_garbage_collector && (GC.enable(false); @warn(logger, "Julia garbage collector is temporarily disabled"))
+    get_cnt(solver).init_time = _now() - start_time
+    return solver
 end
 
 # major loops ---------------------------------------------------------
@@ -586,9 +660,7 @@ function robust!(solver::AbstractMadNLPSolver{T}) where T
     # starts from the reference instead.
     if (wd = watchdog_state(solver)) !== nothing
         wd.in_watchdog && restore_watchdog_iterate!(solver, wd)
-        wd.in_watchdog = false
-        wd.shortened_iter = 0
-        wd.trial_iter = 0
+        reset!(wd)
     end
     status = robust_phase!(solver)
     get_opt(solver).feasibility_fallback || return status
@@ -797,8 +869,8 @@ end
 
 
 # Consecutive iterations that need δ_c before the Jacobian is taken as degenerate (Ipopt's
-# degen_iters_max). The determination then holds for the rest of the solver's life, as in Ipopt
-# within one solve.
+# degen_iters_max). The determination then holds until `reset!`; Ipopt keeps it for the rest of a
+# solve.
 const DEGEN_ITERS_MAX = 3
 
 # A solve with δ_c alone is kept only if iterative refinement reached its target accuracy

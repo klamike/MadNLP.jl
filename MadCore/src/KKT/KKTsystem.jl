@@ -235,11 +235,11 @@ end
 Reset what `kkt` carries over between solves, as in a new KKT system: its linear solver, with
 `reset!(linear_solver; reanalyze)`, and its quasi-Newton approximation, with `reset!(qn)`. A KKT
 system with other such state extends this method, e.g. `SparseCondensedKKTSystem` for its equality
-shift.
+shift. Called by `reset!(solver)`.
 
 It assumes the structure the KKT system was built from (the dimensions and sparsity patterns of the
 Jacobian and Hessian, and the fixed variables, equality constraints and finite bounds of its
-callback) and does not check it.
+callback) and does not check it; `reset!(solver)` checks the model's structure before calling it.
 The KKT system's options keep the effect they had at construction.
 """
 function reset!(kkt::AbstractKKTSystem; reanalyze::Bool = false)
