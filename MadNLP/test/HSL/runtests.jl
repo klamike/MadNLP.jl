@@ -1,4 +1,5 @@
 using Test, MadNLP, MadNLPTests, HSL, Quadmath
+import SparseArrays: sparse
 import AMD  # loads MadCoreAMDExt (AMDOrdering)
 
 testset = [
@@ -50,6 +51,14 @@ testset = [
                 # MadNLPTests.test_linear_solver(hsl_solver,Float32)
                 @testset "Float64" begin
                     MadNLPTests.test_linear_solver(hsl_solver,Float64)
+                end
+                @testset "reset! undoes improve!" begin
+                    csc = sparse(Int32[1, 2, 2], Int32[1, 1, 2], [1.0, 0.1, 2.0], 2, 2)
+                    M = MadNLP.create_linear_solver(hsl_solver, csc; opt = MadNLP.default_options(hsl_solver))
+                    pivtol(M) = package in ("ma27", "ma57") ? M.cntl[1] : M.control.u
+                    pivtol0 = pivtol(M)
+                    @test MadNLP.improve!(M) && pivtol(M) > pivtol0
+                    @test MadNLP.reset!(M) === M && pivtol(M) == pivtol0
                 end
                 if MadNLP.is_supported(hsl_solver, Float128)
                     @testset "Float128" begin

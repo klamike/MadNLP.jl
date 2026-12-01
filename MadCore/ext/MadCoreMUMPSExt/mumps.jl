@@ -144,6 +144,7 @@ mutable struct MumpsState{T} <: AbstractLinearSolver{T}
     pivnul_list::Vector{Int32}
     mumps_struc::Struc{T}
     is_singular::Bool
+    reanalyze::Bool # the next factorize! redoes the analysis (reset!)
     opt::MumpsOptions
     logger::MadNLPLogger
 end
@@ -220,7 +221,7 @@ function MumpsState(csc::SparseMatrixCSC{T,Int32};
     locked_mumps_c(mumps_struc);
     mumps_struc.info[1] < 0 && throw(SymbolicException())
 
-    M = MumpsState{T}(csc, I, J, sym_perm, perm_in, pivnul_list, mumps_struc, false, opt, logger)
+    M = MumpsState{T}(csc, I, J, sym_perm, perm_in, pivnul_list, mumps_struc, false, false, opt, logger)
     finalizer(finalize,M)
 
     return M
@@ -228,13 +229,14 @@ end
 
 function factorize!(M::MumpsState)
     M.is_singular = false
-    M.mumps_struc.job = 2;
+    M.mumps_struc.job = M.reanalyze ? 4 : 2 # 4: analysis and factorization
     cnt = 0
     while true
         locked_mumps_c(M.mumps_struc)
         if M.mumps_struc.info[1] in (-8,-9)
             cnt >= 10 && throw(FactorizationException())
             M.mumps_struc.icntl = setindex(M.mumps_struc.icntl,M.mumps_struc.icntl[14]*2.,14)
+            M.mumps_struc.job = 2 # the analysis, if any, succeeded
             cnt += 1
         elseif M.mumps_struc.info[1] == -10
             M.is_singular = true
@@ -245,6 +247,7 @@ function factorize!(M::MumpsState)
             break
         end
     end
+    M.reanalyze = false
     return M
 end
 
@@ -273,6 +276,17 @@ function improve!(M::MumpsState)
     M.mumps_struc.cntl = setindex(M.mumps_struc.cntl,min(M.opt.mumps_pivtolmax,M.mumps_struc.cntl[1]^.5),1)
     @debug(M.logger,"improved quality: pivtol = $(M.mumps_struc.cntl[1])")
     return true
+end
+
+# Undo `improve!` (the pivot tolerance) and the workspace increases made by `factorize!` (ICNTL(14),
+# read by the analysis and each factorization), as in a new solver. `reanalyze` makes the next factorization redo the
+# analysis (job 4), which reads the values only for a matching (`mumps_permuting_scaling > 1`) or a
+# scaling computed by the analysis (e.g. `mumps_scaling = -2`).
+function reset!(M::MumpsState; reanalyze::Bool = false)
+    M.mumps_struc.cntl = setindex(M.mumps_struc.cntl, M.opt.mumps_pivtol, 1)
+    M.mumps_struc.icntl = setindex(M.mumps_struc.icntl, M.opt.mumps_mem_percent, 14)
+    M.reanalyze |= reanalyze
+    return M
 end
 
 function finalize(M::MumpsState)

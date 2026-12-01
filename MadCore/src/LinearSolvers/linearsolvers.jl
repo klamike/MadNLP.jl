@@ -101,6 +101,28 @@ function inertia end
 function improve! end
 
 """
+    reset!(linear_solver::AbstractLinearSolver; reanalyze = false) -> linear_solver
+
+Undo what earlier factorizations and `improve!` changed in `linear_solver` (for example a pivot
+tolerance raised by `improve!`, or a pivot sequence that a refactorization would reuse), so that its
+next factorization is done as by a new linear solver, apart from the symbolic analysis (see below).
+Workspace that factorizations enlarged may be kept (MA27 and MA57 keep theirs); MUMPS restores its
+workspace relaxation ICNTL(14), which `factorize!` doubles on a workspace error, to its option value,
+with which the analysis was done and which each factorization reads again. The default does nothing.
+
+It assumes that the matrix keeps the dimension and the sparsity pattern the linear solver was
+created with, and does not check them. The values it restores, such as the pivot tolerance, are read
+from its options again; its other options keep the effect they had at construction.
+
+The symbolic analysis is kept, unless restoring the factorization options needs a new one. With
+`reanalyze = true`, the next factorization redoes it; linear solvers whose analysis reads only the
+sparsity pattern may ignore `reanalyze`. A kept analysis that reads the matrix values (a matching
+or a scaling) was computed from the values of an earlier matrix; with `reanalyze = true`, the next
+factorization computes it from its own.
+"""
+reset!(linear_solver::AbstractLinearSolver; reanalyze::Bool = false) = linear_solver
+
+"""
     analyze!(::AbstractLinearSolver)::Bool
 
 Run the reordering and symbolic factorization now, if the solver would otherwise run them at
@@ -198,6 +220,7 @@ is_factorized(s::LinearSolverBarrier) = Base.invokelatest(is_factorized, s.wrapp
 is_inertia(s::LinearSolverBarrier) = Base.invokelatest(is_inertia, s.wrapped)::Bool
 inertia(s::LinearSolverBarrier) = Base.invokelatest(inertia, s.wrapped)
 improve!(s::LinearSolverBarrier) = Base.invokelatest(improve!, s.wrapped)::Bool
+reset!(s::LinearSolverBarrier; reanalyze::Bool = false) = (Base.invokelatest(reset!, s.wrapped; reanalyze); s)
 analyze!(s::LinearSolverBarrier) = Base.invokelatest(analyze!, s.wrapped)::Bool
 is_async(s::LinearSolverBarrier) = Base.invokelatest(is_async, s.wrapped)::Bool
 
@@ -220,6 +243,14 @@ has been factorized previously.
 
 """
 function solve_refine! end
+
+"""
+    reset!(iterator::AbstractIterator) -> iterator
+
+Reset what `iterator` carries over between solves, as in a new iterator. The default does nothing
+(e.g. `RichardsonIterator`, which keeps no state between solves).
+"""
+reset!(iterator::AbstractIterator) = iterator
 
 # LinearSolverExceptions
 struct SymbolicException <: Exception end
