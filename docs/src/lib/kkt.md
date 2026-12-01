@@ -46,6 +46,12 @@ regularize_diagonal!
 is_inertia_correct
 should_regularize_dual
 nnz_jacobian
+reset!(::AbstractKKTSystem)
+```
+
+The quasi-Newton approximation of a KKT system is reset with:
+```@docs
+reset!(::AbstractHessian)
 ```
 
 ## Sparse KKT systems
