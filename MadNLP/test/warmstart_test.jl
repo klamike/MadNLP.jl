@@ -141,6 +141,27 @@ NLPModels.hess_structure!(::CircQP, rows::AbstractVector, cols::AbstractVector) 
 NLPModels.hess_coord!(::CircQP, x::AbstractVector, y::AbstractVector, vals::AbstractVector; obj_weight = 1.0) =
     copyto!(vals, [2obj_weight + 2y[1], 2obj_weight + 2y[1] - 6x[2] * y[2], 2obj_weight])
 
+# min or max 1 + Σ (xᵢ - 1)²  s.t.  x₁ + x₂ ≤ 3,  0 ≤ x ≤ 3, with the sense in a `Ref`: a model that can
+# change its objective sense in place
+struct SenseQP{T} <: NLPModels.AbstractNLPModel{T, Vector{T}}
+    meta::NLPModels.NLPModelMeta{T, Vector{T}}
+    counters::NLPModels.Counters
+    minimize::Base.RefValue{Bool}
+end
+SenseQP() = SenseQP(
+    NLPModels.NLPModelMeta(2; ncon = 1, x0 = fill(0.5, 2), lvar = zeros(2), uvar = fill(3.0, 2), lcon = [-Inf], ucon = [3.0], nnzj = 2, nnzh = 2),
+    NLPModels.Counters(), Ref(true)
+)
+NLPModels.get_minimize(nlp::SenseQP) = nlp.minimize[]
+NLPModels.obj(::SenseQP, x::AbstractVector) = 1 + sum(abs2, x .- 1)
+NLPModels.grad!(::SenseQP, x::AbstractVector, g::AbstractVector) = (g .= 2 .* (x .- 1); g)
+NLPModels.cons!(::SenseQP, x::AbstractVector, c::AbstractVector) = (c[1] = x[1] + x[2]; c)
+NLPModels.jac_structure!(::SenseQP, rows::AbstractVector, cols::AbstractVector) = (copyto!(rows, [1, 1]), copyto!(cols, [1, 2]))
+NLPModels.jac_coord!(::SenseQP, x::AbstractVector, vals::AbstractVector) = fill!(vals, 1.0)
+NLPModels.hess_structure!(::SenseQP, rows::AbstractVector, cols::AbstractVector) = (copyto!(rows, 1:2), copyto!(cols, 1:2))
+NLPModels.hess_coord!(::SenseQP, x::AbstractVector, y::AbstractVector, vals::AbstractVector; obj_weight = 1.0) =
+    fill!(vals, 2obj_weight)
+
 # An intermediate callback that records whether an iteration ran inside the watchdog
 struct WatchdogSeen <: MadNLP.AbstractUserCallback
     seen::Base.RefValue{Bool}
@@ -402,10 +423,20 @@ end
         # the whole state, except the constraint values, which a new solver holds uninitialized
         @test _state_diff(solver, new_solver; skip = (_ITERATION_SCRATCH..., :c, :c_slk)) == String[]
     end
+    @testset "reset!: without reset!, a second solve keeps the objective sense of the first" begin
+        nlp = SenseQP()
+        solver = _solved(nlp)
+        nlp.minimize[] = false
+        stats = MadNLP.solve!(solver)
+        @test isapprox(stats.solution, [1.0, 1.0]; atol = 1.0e-6) && stats.objective ≈ 1    # the minimum, with its sign
+    end
     # Each case: the model, its options, the status of its solve, a check that the solve took the path
-    # the case is for, and a change to a new instance of the same structure.
+    # the case is for, a change to a new instance of the same structure, and a check of the new
+    # instance's solve.
     sparse_kkt = (; callback = MadNLP.SparseCallback, kkt_system = MadNLP.SparseKKTSystem)
     new_θ!(nlp) = (nlp.θ .= [4.8, 1.2])
+    # a maximum (at least 2, at a corner; the minimum is 1), reported with its sign
+    maximized(nlp, stats) = stats.objective ≈ NLPModels.obj(nlp, stats.solution) && stats.objective >= 2
     @testset "reset!: a reused solver repeats a new solver's solve ($(case.name))" for case in [
             (; name = "Pirnay", nlp = WarmPirnayModel([4.5, 1.0]), change! = new_θ!),
             (;
@@ -464,6 +495,15 @@ end
                 status = MadNLP.INFEASIBLE_PROBLEM_DETECTED, ran = solver -> MadNLP.get_RR(solver).n_rescues > 0,
                 change! = nlp -> (nlp.meta.ucon[1] = 1.0),
             ),
+            (; name = "a new objective sense", nlp = SenseQP(), change! = nlp -> (nlp.minimize[] = false), solved = maximized),
+            (;
+                name = "a new objective sense, wrapper model", nlp = MadNLP.SparseWrapperModel(Array, SenseQP()),
+                change! = nlp -> (nlp.inner.minimize[] = false), solved = maximized,
+            ),
+            (;
+                name = "a new objective sense, model barrier", nlp = MadNLP.ModelBarrier(MadNLP.SparseWrapperModel(Array, SenseQP())),
+                change! = nlp -> (nlp.inner.inner.minimize[] = false), solved = maximized,
+            ),
         ]
         nlp, options = case.nlp, get(case, :options, (;))
         reference = _solver(nlp; options...)
@@ -481,6 +521,8 @@ end
         @test _state_diff(solver, reference) == String[]
         # after solving another instance, the new instance's solve
         case.change!(nlp)
-        @test _same_solve(MadNLP.solve!(MadNLP.reset!(solver)), MadNLP.solve!(_solver(nlp; options...)))
+        again = MadNLP.solve!(MadNLP.reset!(solver))
+        @test _same_solve(again, MadNLP.solve!(_solver(nlp; options...)))
+        @test get(case, :solved, Returns(true))(nlp, again)
     end
 end

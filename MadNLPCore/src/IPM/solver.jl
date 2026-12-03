@@ -32,9 +32,9 @@ function _madnlp(nlp::AbstractNLPModel; kwargs...)
     return Base.invokelatest(solve!, solver)
 end
 
-# The callback's initialization from the model's current data: the starting point (with the slacks
-# and, under MakeParameter, the fixed values) and its bounds, the starting constraint multipliers and
-# the right-hand side.
+# The callback's initialization from the model's current data: the objective sense, the starting point
+# (with the slacks and, under MakeParameter, the fixed values) and its bounds, the starting constraint
+# multipliers and the right-hand side.
 function _initialize_callback!(solver::AbstractMadNLPSolver)
     opt = get_opt(solver)
     initialize!(
@@ -159,10 +159,10 @@ iterations from zero; its wall-time limit counts from `reset!`.
 
 Change the model in place before calling `reset!`, which checks its structure and copies a wrapper
 model's data from its inner model. The model may change in its function values (e.g. parameters),
-its starting point and initial multipliers and its bound values, but not in its structure: its
-dimensions, the sparsity patterns of its Jacobian and Hessian, which variables are fixed, which
-constraints are equalities, which bounds are finite and which bounds are inconsistent (a lower bound
-above its upper bound, or NaN).
+its objective sense (as `get_minimize` returns it), its starting point and initial multipliers and
+its bound values, but not in its structure: its dimensions, the sparsity patterns of its Jacobian
+and Hessian, which variables are fixed, which constraints are equalities, which bounds are finite
+and which bounds are inconsistent (a lower bound above its upper bound, or NaN).
 
 Options keep their current values, including those passed to an earlier `solve!(solver; kwargs...)`,
 but those that select or configure the solver's components keep the effect they had at
